@@ -9,40 +9,52 @@ let writeQueue = Promise.resolve();
 function load() {
   fs.mkdirSync(dataDir, { recursive: true });
   if (!fs.existsSync(filePath)) {
-    fs.writeFileSync(filePath, JSON.stringify(db, null, 2));
+    fs.writeFileSync(filePath, JSON.stringify(db, null, 2), { flag: "wx" });
     return;
   }
+
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    db = parsed && parsed.guilds ? parsed : { guilds: {} };
+    parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
   } catch (error) {
-    console.error("Could not read data/db.json. Starting with an empty database:", error.message);
-    db = { guilds: {} };
+    const backupPath = `${filePath}.corrupt-${Date.now()}`;
+    try {
+      fs.renameSync(filePath, backupPath);
+    } catch (backupError) {
+      throw new Error(`Database is corrupt and could not be preserved: ${backupError.message}`, { cause: error });
+    }
+    throw new Error(`Database JSON was invalid. Original file was preserved as ${backupPath}; restore or repair it before restarting.`, { cause: error });
   }
+
+  if (!parsed || typeof parsed !== "object" || !parsed.guilds || typeof parsed.guilds !== "object" || Array.isArray(parsed.guilds)) {
+    throw new Error("Database format is invalid. The original file was left untouched; repair it before restarting.");
+  }
+  db = parsed;
 }
 
 function guild(id) {
   if (!db.guilds[id]) {
-    db.guilds[id] = {
-      config: {},
-      tickets: {},
-      applications: {},
-      giveaways: {},
-      warnings: {}
-    };
+    db.guilds[id] = { config: {}, tickets: {}, applications: {}, giveaways: {}, warnings: {} };
   }
-  return db.guilds[id];
+  const data = db.guilds[id];
+  data.config ||= {};
+  data.tickets ||= {};
+  data.applications ||= {};
+  data.giveaways ||= {};
+  data.warnings ||= {};
+  return data;
 }
 
 function save() {
   const snapshot = JSON.stringify(db, null, 2);
-  writeQueue = writeQueue.then(async () => {
+  const operation = writeQueue.then(async () => {
     fs.mkdirSync(dataDir, { recursive: true });
-    const temp = filePath + ".tmp";
-    await fs.promises.writeFile(temp, snapshot);
+    const temp = `${filePath}.tmp`;
+    await fs.promises.writeFile(temp, snapshot, { encoding: "utf8", mode: 0o600 });
     await fs.promises.rename(temp, filePath);
-  }).catch(error => console.error("Database save failed:", error));
-  return writeQueue;
+  });
+  writeQueue = operation.catch(() => {});
+  return operation;
 }
 
 function allGuilds() { return db.guilds; }
