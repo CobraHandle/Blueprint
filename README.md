@@ -1,6 +1,6 @@
 # Blueprint
 
-Blueprint is an all-in-one Discord bot built with **Node.js**, **discord.js v14**, and JSON-file storage.
+Blueprint is an all-in-one Discord bot built with **Node.js 20+**, **discord.js v14**, and JSON-file storage.
 
 ## Included systems
 
@@ -10,44 +10,39 @@ Blueprint is an all-in-one Discord bot built with **Node.js**, **discord.js v14*
 - **Automation:** welcome, goodbye, and server-boost announcements.
 - **Community:** giveaways with entry buttons, scheduled endings, winner selection, and rerolls.
 
-## Requirements
-
-- Node.js 20 or newer
-- A Discord application and bot token
-- A hosting service that keeps the bot online and preserves its files
-
 ## Installation
 
-1. Download or clone this repository.
-2. Run `npm install`.
-3. Copy `.env.example` to `.env`.
-4. Add your bot token and application/client ID to the environment variables.
-5. Invite the bot with the `bot` and `applications.commands` scopes. Give it the permissions it needs for the features you enable.
-6. Enable **Server Members Intent** in the Discord Developer Portal. Enable **Message Content Intent** only if you later add features that read message text.
-7. Run `npm run deploy` to register slash commands.
-8. Run `npm start` to start Blueprint.
+1. Install Node.js 20 or newer.
+2. Clone or download this repository and run `npm install`.
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `CLIENT_ID`.
+4. Invite the bot using the `bot` and `applications.commands` scopes with only the permissions required by enabled features.
+5. Enable **Server Members Intent** and **Message Content Intent** in the Discord Developer Portal. Member intent powers join/leave/boost events; message content is needed for readable ticket transcripts.
+6. Run `npm test`, then `npm run deploy`, then `npm start`.
 
-For a test server, set `GUILD_ID` in the environment before deploying commands. Remove it to deploy globally.
+For a test server, set `GUILD_ID` before deploying commands. Remove it to deploy globally.
 
 ## First-time setup
 
-1. Run `/setup` and select the channels, ticket category, and staff role you want.
+1. Run `/setup` and select the channels, ticket category, and staff role.
 2. Run `/ticket-panel` in the channel where members should open tickets.
 3. Run `/application-panel` in the channel where members should apply.
 4. Use `/giveaway-start` to create a giveaway.
 
-## Hosting notes
+## Hosting and data
 
-Set the startup command to `npm start`. Set the install/build command to `npm install`. Store `DISCORD_TOKEN` and `CLIENT_ID` as hosting environment variables; never commit a real token to GitHub.
+Set the startup command to `npm start`. Set the install command to `npm install`. Store secrets as hosting environment variables; never commit a real token.
 
-Blueprint writes data to `data/db.json` and creates that file automatically. **The host must preserve the `data` folder between restarts.** JSON-file storage is suitable for a small single-process deployment; for a large public bot operating across many servers, a shared database is safer because multiple instances cannot safely write to one local JSON file.
+Blueprint stores data in `data/db.json`. The host must persist the `data` directory between restarts. If the JSON file is corrupt, Blueprint now preserves it under a timestamped backup name and stops rather than silently replacing it with an empty database.
 
-## Important permissions
+JSON-file storage is suitable only for a small, single-process deployment. For a large public bot or multiple bot instances, migrate to a shared database with backups and access controls.
 
-Blueprint needs the relevant channel, role, message, and moderation permissions. Its highest role must be above roles it needs to moderate. The bot needs Manage Channels to create and delete tickets, Manage Roles/Manage Channels as appropriate for overwrites, and View Channel/Send Messages/Read Message History for ticket transcripts.
+## Permissions
 
-## Security
+Grant only the permissions needed for the features you enable. The bot needs Manage Channels to create/delete tickets and appropriate channel permissions to send messages and read transcripts. Moderation actions require their corresponding Discord permissions. The bot's highest role must be above roles it needs to moderate.
 
-- Never share your bot token.
-- If a token is exposed, reset it in the Discord Developer Portal immediately.
-- Keep `.env` private. It is ignored by Git.
+## Security and privacy
+
+- Never share or commit your bot token. If exposed, reset it in the Developer Portal.
+- Keep `.env` private; it is ignored by Git.
+- Ticket transcripts and applications can contain personal information. Restrict log-channel access, tell server members how submissions are used, and establish a retention/deletion policy.
+- Run one bot process against a single JSON database. Do not run multiple instances against the same file.

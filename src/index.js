@@ -36,25 +36,36 @@ function isStaff(interaction, data) {
      (Array.isArray(roles) && roles.includes(data.config.staffRoleId)));
   return Boolean(manager || hasStaffRole);
 }
+function hasPermission(interaction, permission) {
+  return Boolean(interaction.memberPermissions?.has(permission));
+}
+async function canModeratorActOn(interaction, target) {
+  if (!target || target.id === interaction.guild.ownerId) return false;
+  if (interaction.user.id === interaction.guild.ownerId) return true;
+  const actor = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
+  return Boolean(actor?.roles?.highest && target.roles?.highest &&
+    actor.roles.highest.comparePositionTo(target.roles.highest) > 0);
+}
 async function log(guild, data, message) {
   const channel = data.config.logChannelId && guild.channels.cache.get(data.config.logChannelId);
   if (channel && channel.isTextBased()) await channel.send({ embeds: [embed("Blueprint Log", message, colors.gray)] }).catch(() => {});
 }
 async function transcript(channel) {
   let before;
-  const lines = [];
+  const messages = [];
   for (let page = 0; page < 10; page++) {
-    const batch = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) }).catch(() => null);
-    if (!batch || batch.size === 0) break;
-    const sorted = [...batch.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-    for (const msg of sorted) {
-      const body = msg.content || (msg.attachments.size ? "[attachment]" : "[embed or non-text message]");
-      lines.push(`[${new Date(msg.createdTimestamp).toISOString()}] ${msg.author.tag}: ${body}`);
-    }
+    const batch = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
+    if (!batch.size) break;
+    messages.push(...batch.values());
     before = batch.last().id;
     if (batch.size < 100) break;
   }
-  return new AttachmentBuilder(Buffer.from(lines.reverse().join("\n") || "No messages.", "utf8"), { name: `${channel.id}-transcript.txt` });
+  messages.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+  const lines = messages.map(msg => {
+    const body = msg.content || (msg.attachments.size ? "[attachment]" : "[embed or non-text message]");
+    return `[${new Date(msg.createdTimestamp).toISOString()}] ${msg.author.tag}: ${body}`;
+  });
+  return new AttachmentBuilder(Buffer.from(lines.join("\n") || "No messages.", "utf8"), { name: `${channel.id}-transcript.txt` });
 }
 async function finishTicket(guild, ticket, channel) {
   const data = store.guild(guild.id);
@@ -62,12 +73,20 @@ async function finishTicket(guild, ticket, channel) {
   if (!channel) return;
   const logChannel = data.config.logChannelId && guild.channels.cache.get(data.config.logChannelId);
   if (logChannel && logChannel.isTextBased()) {
-    const file = await transcript(channel);
-    await logChannel.send({ embeds: [embed("Ticket Transcript", `Ticket: #${channel.name}\nOpened by: <@${ticket.ownerId}>\nClosed by: <@${ticket.closedBy || "unknown"}>`, colors.gray)], files: [file] }).catch(() => {});
+    try {
+      const file = await transcript(channel);
+      await logChannel.send({ embeds: [embed("Ticket Transcript", `Ticket: #${channel.name}\nOpened by: <@${ticket.ownerId}>\nClosed by: <@${ticket.closedBy || "unknown"}>`, colors.gray)], files: [file] });
+    } catch (error) {
+      console.error("Ticket transcript could not be archived:", error);
+    }
   }
-  await channel.delete("Ticket closed").catch(() => {});
-  delete data.tickets[channel.id];
-  await store.save();
+  try {
+    await channel.delete("Ticket closed");
+    delete data.tickets[channel.id];
+    await store.save();
+  } catch (error) {
+    console.error("Ticket channel could not be deleted; keeping its record:", error);
+  }
 }
 function scheduleTicketClose(guild, ticket) {
   if (timers.has(ticket.channelId)) clearTimeout(timers.get(ticket.channelId));
@@ -88,14 +107,14 @@ async function endGiveaway(guild, giveaway) {
   const entrants = [...new Set(giveaway.entries || [])];
   const winners = [];
   while (entrants.length && winners.length < giveaway.winnerCount) {
-    winners.push(entrants.splice(Math.floor(Math.random() * entrants.length), 1)[0]);
+    winners.push(entrants.splice(require("node:crypto").randomInt(entrants.length), 1)[0]);
   }
   giveaway.winners = winners;
-  if (message) {
-    await message.edit({ embeds: [embed("🎉 Giveaway ended", `**Prize:** ${giveaway.prize}\n**Winner(s):** ${winners.length ? winners.map(id => `<@${id}>`).join(", ") : "No valid entries"}`, colors.green)], components: [] }).catch(() => {});
-    await channel.send(winners.length ? `Congratulations ${winners.map(id => `<@${id}>`).join(", ")}! You won **${giveaway.prize}**!` : `The giveaway for **${giveaway.prize}** ended with no entries.`).catch(() => {});
-  }
   await store.save();
+  if (message) {
+    await message.edit({ embeds: [embed("🎉 Giveaway ended", `**Prize:** ${giveaway.prize}\n**Winner(s):** ${winners.length ? winners.map(id => `<@${id}>`).join(", ") : "No valid entries"}`, colors.green)], components: [] }).catch(error => console.error("Could not update giveaway message:", error));
+    await channel.send(winners.length ? `Congratulations ${winners.map(id => `<@${id}>`).join(", ")}! You won **${giveaway.prize}**!` : `The giveaway for **${giveaway.prize}** ended with no entries.`).catch(error => console.error("Could not announce giveaway winners:", error));
+  }
 }
 function scheduleGiveaway(guild, giveaway) {
   if (timers.has(giveaway.messageId)) clearTimeout(timers.get(giveaway.messageId));
@@ -136,6 +155,26 @@ client.on(Events.InteractionCreate, async interaction => {
       const { commandName, guild, member } = interaction;
       if (!guild) return interaction.reply({ content: "This command can only be used in a server.", ephemeral: true });
       const data = store.guild(guild.id);
+      const permissionRequirements = {
+        setup: PermissionsBitField.Flags.ManageGuild,
+        "ticket-panel": PermissionsBitField.Flags.ManageGuild,
+        "application-panel": PermissionsBitField.Flags.ManageGuild,
+        "giveaway-start": PermissionsBitField.Flags.ManageGuild,
+        "giveaway-end": PermissionsBitField.Flags.ManageGuild,
+        "giveaway-reroll": PermissionsBitField.Flags.ManageGuild,
+        ban: PermissionsBitField.Flags.BanMembers,
+        kick: PermissionsBitField.Flags.KickMembers,
+        timeout: PermissionsBitField.Flags.ModerateMembers,
+        untimeout: PermissionsBitField.Flags.ModerateMembers,
+        warn: PermissionsBitField.Flags.ModerateMembers,
+        warnings: PermissionsBitField.Flags.ModerateMembers,
+        purge: PermissionsBitField.Flags.ManageMessages,
+        slowmode: PermissionsBitField.Flags.ManageChannels
+      };
+      const requiredPermission = permissionRequirements[commandName];
+      if (requiredPermission && !hasPermission(interaction, requiredPermission)) {
+        return interaction.reply({ content: "You don't have the Discord permission required to use this command.", ephemeral: true });
+      }
 
       if (commandName === "setup") {
         const fields = ["ticket_category", "application_channel", "welcome_channel", "goodbye_channel", "boost_channel", "log_channel"];
@@ -165,7 +204,12 @@ client.on(Events.InteractionCreate, async interaction => {
         if (!isStaff(interaction, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "You cannot manage this ticket.", ephemeral: true });
         const user = interaction.options.getUser("member");
         const action = commandName === "ticket-add" ? "add" : "remove";
-        await interaction.channel.permissionOverwrites.edit(user.id, action === "add" ? { ViewChannel: true, SendMessages: true, ReadMessageHistory: true } : { ViewChannel: false }).catch(() => null);
+        try {
+          await interaction.channel.permissionOverwrites.edit(user.id, action === "add" ? { ViewChannel: true, SendMessages: true, ReadMessageHistory: true } : { ViewChannel: false });
+        } catch (error) {
+          console.error(`Could not ${action} ticket member:`, error);
+          return interaction.reply({ content: `I couldn't ${action} that member. Check my Manage Channels permission and the channel's permission overwrites.`, ephemeral: true });
+        }
         return interaction.reply({ content: action === "add" ? `Added <@${user.id}> to this ticket.` : `Removed <@${user.id}> from this ticket.` });
       }
       if (commandName === "ticket-close") {
@@ -209,9 +253,18 @@ client.on(Events.InteractionCreate, async interaction => {
         if (!giveaway.ended) return interaction.reply({ content: "End the giveaway before rerolling.", ephemeral: true });
         const previousWinners = new Set(giveaway.winners || []);
         const entrants = [...new Set(giveaway.entries || [])].filter(id => !previousWinners.has(id));
-        if (!entrants.length) return interaction.reply({ content: "There were no entrants to reroll.", ephemeral: true });
-        const winner = entrants[Math.floor(Math.random() * entrants.length)];
-        return interaction.reply(`🎉 New winner: <@${winner}>! Prize: **${giveaway.prize}**`);
+        if (!entrants.length) return interaction.reply({ content: "There are no remaining entrants to select as a new winner.", ephemeral: true });
+        const winner = entrants[require("node:crypto").randomInt(entrants.length)];
+        giveaway.winners = [...(giveaway.winners || []), winner];
+        await store.save();
+        const channel = guild.channels.cache.get(giveaway.channelId);
+        const giveawayMessage = channel && await channel.messages.fetch(giveaway.messageId).catch(() => null);
+        if (giveawayMessage) {
+          const winnerText = giveaway.winners.map(id => `<@${id}>`).join(", ");
+          await giveawayMessage.edit({ embeds: [embed("🎉 Giveaway ended", `**Prize:** ${giveaway.prize}\n**Winner(s):** ${winnerText}`, colors.green)], components: [] }).catch(error => console.error("Could not update rerolled giveaway:", error));
+        }
+        if (channel) await channel.send(`🎉 Reroll winner: <@${winner}>! Prize: **${giveaway.prize}**`).catch(error => console.error("Could not announce reroll winner:", error));
+        return interaction.reply({ content: `New winner selected: <@${winner}>.`, ephemeral: true });
       }
 
       const target = interaction.options.getMember("member");
@@ -219,8 +272,20 @@ client.on(Events.InteractionCreate, async interaction => {
       const reason = interaction.options.getString("reason") || "No reason provided.";
       if (["ban", "kick", "timeout", "untimeout", "warn", "warnings"].includes(commandName)) {
         if (targetUser && targetUser.id === interaction.user.id) return interaction.reply({ content: "You cannot use this action on yourself.", ephemeral: true });
-        if (target && !target.manageable && ["ban","kick","timeout","untimeout"].includes(commandName)) return interaction.reply({ content: "I cannot moderate that member. Check my role position and permissions.", ephemeral: true });
-        if (commandName === "ban") { await guild.members.ban(targetUser.id, { reason }); await log(guild, data, `Banned <@${targetUser.id}>. Moderator: <@${interaction.user.id}>. Reason: ${reason}`); return interaction.reply(`Banned <@${targetUser.id}>. Reason: ${reason}`); }
+        if (target && ["ban","kick","timeout","untimeout"].includes(commandName)) {
+          if (!target.manageable || !(await canModeratorActOn(interaction, target))) {
+            return interaction.reply({ content: "You or the bot cannot moderate that member because of role hierarchy or permissions.", ephemeral: true });
+          }
+        }
+        if (commandName === "ban") {
+          const banTarget = await guild.members.fetch(targetUser.id).catch(() => null);
+          if (banTarget && (!banTarget.manageable || !(await canModeratorActOn(interaction, banTarget)))) {
+            return interaction.reply({ content: "You or the bot cannot ban that member because of role hierarchy or permissions.", ephemeral: true });
+          }
+          await guild.members.ban(targetUser.id, { reason });
+          await log(guild, data, `Banned <@${targetUser.id}>. Moderator: <@${interaction.user.id}>. Reason: ${reason}`);
+          return interaction.reply(`Banned <@${targetUser.id}>. Reason: ${reason}`);
+        }
         if (["kick", "timeout", "untimeout"].includes(commandName) && !target) return interaction.reply({ content: "That member is not in this server.", ephemeral: true });
         if (commandName === "kick") { await target.kick(reason); await log(guild, data, `Kicked <@${target.id}>. Moderator: <@${interaction.user.id}>. Reason: ${reason}`); return interaction.reply(`Kicked <@${target.id}>. Reason: ${reason}`); }
         if (commandName === "timeout") { const mins = interaction.options.getInteger("minutes", true); await target.timeout(mins * 60000, reason); await log(guild, data, `Timed out <@${target.id}> for ${mins} minutes. Reason: ${reason}`); return interaction.reply(`Timed out <@${target.id}> for ${mins} minutes.`); }
@@ -327,17 +392,23 @@ client.on(Events.InteractionCreate, async interaction => {
         if (!app) return interaction.reply({ content: "Application record not found.", ephemeral: true });
         if (!isStaff(interaction, data)) return interaction.reply({ content: "Only staff can review applications.", ephemeral: true });
         const action = interaction.customId.split(":")[1];
+        if (!["accepted", "denied", "interview"].includes(action)) return interaction.reply({ content: "Unknown application action.", ephemeral: true });
+        if (app.status !== "pending" && !(app.status === "interview" && ["accepted", "denied"].includes(action))) {
+          return interaction.reply({ content: `This application has already been reviewed as ${app.status}.`, ephemeral: true });
+        }
         app.status = action;
         app.reviewedBy = interaction.user.id;
         app.reviewedAt = Date.now();
         await store.save();
-        await interaction.update({ embeds: [embed("Application " + action, `Applicant: <@${app.userId}>\nReviewed by: <@${interaction.user.id}>\n\n**About:** ${app.about}\n\n**Why join:** ${app.why}\n\n**Experience:** ${app.experience}`, action === "accepted" ? colors.green : colors.red)], components: [] });
+        const statusColor = action === "accepted" ? colors.green : action === "denied" ? colors.red : colors.blue;
+        await interaction.update({ embeds: [embed("Application " + action, `Applicant: <@${app.userId}>\nReviewed by: <@${interaction.user.id}>\n\n**About:** ${app.about}\n\n**Why join:** ${app.why}\n\n**Experience:** ${app.experience}`, statusColor)], components: action === "interview" ? interaction.message.components : [] });
         await interaction.guild.members.fetch(app.userId).then(m => m.send(`Your application in **${interaction.guild.name}** was **${action}**.`)).catch(() => {});
         return;
       }
       if (interaction.customId === "giveaway:enter") {
         const giveaway = data.giveaways[interaction.message.id];
         if (!giveaway || giveaway.ended) return interaction.reply({ content: "This giveaway has ended.", ephemeral: true });
+        giveaway.entries ||= [];
         if (giveaway.entries.includes(interaction.user.id)) return interaction.reply({ content: "You're already entered!", ephemeral: true });
         giveaway.entries.push(interaction.user.id);
         await store.save();
