@@ -86,6 +86,7 @@ async function endGiveaway(guild, giveaway) {
   while (entrants.length && winners.length < giveaway.winnerCount) {
     winners.push(entrants.splice(Math.floor(Math.random() * entrants.length), 1)[0]);
   }
+  giveaway.winners = winners;
   if (message) {
     await message.edit({ embeds: [embed("🎉 Giveaway ended", `**Prize:** ${giveaway.prize}\n**Winner(s):** ${winners.length ? winners.map(id => `<@${id}>`).join(", ") : "No valid entries"}`, colors.green)], components: [] }).catch(() => {});
     await channel.send(winners.length ? `Congratulations ${winners.map(id => `<@${id}>`).join(", ")}! You won **${giveaway.prize}**!` : `The giveaway for **${giveaway.prize}** ended with no entries.`).catch(() => {});
@@ -100,7 +101,7 @@ function scheduleGiveaway(guild, giveaway) {
 
 client.once(Events.ClientReady, async readyClient => {
   console.log(`Blueprint is online as ${readyClient.user.tag}`);
-  for (const [guildId, data] of Object.entries(store.guilds || {})) {
+  for (const [guildId, data] of Object.entries(store.allGuilds())) {
     const guild = client.guilds.cache.get(guildId);
     if (!guild) continue;
     for (const ticket of Object.values(data.tickets || {})) if (ticket.closingAt) scheduleTicketClose(guild, ticket);
@@ -170,7 +171,7 @@ client.on(Events.InteractionCreate, async interaction => {
         ticket.closingAt = Date.now() + 10000;
         ticket.closedBy = interaction.user.id;
         await store.save();
-        await interaction.reply("This ticket will close in **10 seconds**. Staff can cancel by reopening it with the ticket controls.");
+        await interaction.reply("This ticket will close in **10 seconds**. Use the Reopen button to cancel.");
         scheduleTicketClose(guild, ticket);
         return;
       }
@@ -202,18 +203,21 @@ client.on(Events.InteractionCreate, async interaction => {
           return endGiveaway(guild, giveaway);
         }
         if (!giveaway.ended) return interaction.reply({ content: "End the giveaway before rerolling.", ephemeral: true });
-        const entrants = [...new Set(giveaway.entries || [])];
+        const previousWinners = new Set(giveaway.winners || []);
+        const entrants = [...new Set(giveaway.entries || [])].filter(id => !previousWinners.has(id));
         if (!entrants.length) return interaction.reply({ content: "There were no entrants to reroll.", ephemeral: true });
         const winner = entrants[Math.floor(Math.random() * entrants.length)];
         return interaction.reply(`🎉 New winner: <@${winner}>! Prize: **${giveaway.prize}**`);
       }
 
       const target = interaction.options.getMember("member");
+      const targetUser = interaction.options.getUser("member");
       const reason = interaction.options.getString("reason") || "No reason provided.";
       if (["ban", "kick", "timeout", "untimeout", "warn", "warnings"].includes(commandName)) {
-        if (target && target.id === interaction.user.id) return interaction.reply({ content: "You cannot use this action on yourself.", ephemeral: true });
+        if (targetUser && targetUser.id === interaction.user.id) return interaction.reply({ content: "You cannot use this action on yourself.", ephemeral: true });
         if (target && !target.manageable && ["ban","kick","timeout","untimeout"].includes(commandName)) return interaction.reply({ content: "I cannot moderate that member. Check my role position and permissions.", ephemeral: true });
-        if (commandName === "ban") { await target.ban({ reason }); await log(guild, data, `Banned <@${target.id}>. Moderator: <@${interaction.user.id}>. Reason: ${reason}`); return interaction.reply(`Banned <@${target.id}>. Reason: ${reason}`); }
+        if (commandName === "ban") { await guild.members.ban(targetUser.id, { reason }); await log(guild, data, `Banned <@${targetUser.id}>. Moderator: <@${interaction.user.id}>. Reason: ${reason}`); return interaction.reply(`Banned <@${targetUser.id}>. Reason: ${reason}`); }
+        if (["kick", "timeout", "untimeout"].includes(commandName) && !target) return interaction.reply({ content: "That member is not in this server.", ephemeral: true });
         if (commandName === "kick") { await target.kick(reason); await log(guild, data, `Kicked <@${target.id}>. Moderator: <@${interaction.user.id}>. Reason: ${reason}`); return interaction.reply(`Kicked <@${target.id}>. Reason: ${reason}`); }
         if (commandName === "timeout") { const mins = interaction.options.getInteger("minutes", true); await target.timeout(mins * 60000, reason); await log(guild, data, `Timed out <@${target.id}> for ${mins} minutes. Reason: ${reason}`); return interaction.reply(`Timed out <@${target.id}> for ${mins} minutes.`); }
         if (commandName === "untimeout") { await target.timeout(null, "Timeout removed by moderator"); return interaction.reply(`Removed timeout from <@${target.id}>.`); }
@@ -264,7 +268,8 @@ client.on(Events.InteractionCreate, async interaction => {
         const controls = new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId("ticket:claim").setLabel("Claim").setStyle(ButtonStyle.Primary),
           new ButtonBuilder().setCustomId("ticket:unclaim").setLabel("Unclaim").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId("ticket:close").setLabel("Close").setStyle(ButtonStyle.Danger)
+          new ButtonBuilder().setCustomId("ticket:close").setLabel("Close").setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId("ticket:reopen").setLabel("Reopen").setStyle(ButtonStyle.Success)
         );
         await channel.send({ content: `<@${interaction.user.id}> ${data.config.staffRoleId ? `<@&${data.config.staffRoleId}>` : ""}`, embeds: [embed("Ticket Created", "Please describe what you need help with. A staff member will be with you soon.")], components: [controls] });
         return interaction.reply({ content: `Your ticket has been created: <#${channel.id}>`, ephemeral: true });
@@ -272,6 +277,15 @@ client.on(Events.InteractionCreate, async interaction => {
       if (interaction.customId.startsWith("ticket:")) {
         const ticket = data.tickets[interaction.channelId];
         if (!ticket) return interaction.reply({ content: "This ticket is no longer tracked.", ephemeral: true });
+        if (interaction.customId === "ticket:reopen") {
+          if (!isStaff(interaction.member, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "Only the ticket owner or staff can reopen this ticket.", ephemeral: true });
+          if (timers.has(ticket.channelId)) clearTimeout(timers.get(ticket.channelId));
+          timers.delete(ticket.channelId);
+          delete ticket.closingAt;
+          delete ticket.closedBy;
+          await store.save();
+          return interaction.reply("Ticket closure cancelled. This ticket is open again.");
+        }
         if (interaction.customId === "ticket:claim" || interaction.customId === "ticket:unclaim") {
           if (!isStaff(interaction.member, data)) return interaction.reply({ content: "Only staff can claim or unclaim tickets.", ephemeral: true });
           if (interaction.customId === "ticket:claim") {
