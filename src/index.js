@@ -39,12 +39,12 @@ function isStaff(interaction, data) {
 function hasPermission(interaction, permission) {
   return Boolean(interaction.memberPermissions?.has(permission));
 }
-function canModeratorActOn(interaction, target) {
+async function canModeratorActOn(interaction, target) {
   if (!target || target.id === interaction.guild.ownerId) return false;
   if (interaction.user.id === interaction.guild.ownerId) return true;
-  const actorRoles = interaction.member?.roles;
-  return Boolean(actorRoles?.highest && target.roles?.highest &&
-    actorRoles.highest.comparePositionTo(target.roles.highest) > 0);
+  const actor = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
+  return Boolean(actor?.roles?.highest && target.roles?.highest &&
+    actor.roles.highest.comparePositionTo(target.roles.highest) > 0);
 }
 async function log(guild, data, message) {
   const channel = data.config.logChannelId && guild.channels.cache.get(data.config.logChannelId);
@@ -273,13 +273,13 @@ client.on(Events.InteractionCreate, async interaction => {
       if (["ban", "kick", "timeout", "untimeout", "warn", "warnings"].includes(commandName)) {
         if (targetUser && targetUser.id === interaction.user.id) return interaction.reply({ content: "You cannot use this action on yourself.", ephemeral: true });
         if (target && ["ban","kick","timeout","untimeout"].includes(commandName)) {
-          if (!target.manageable || !canModeratorActOn(interaction, target)) {
+          if (!target.manageable || !(await canModeratorActOn(interaction, target))) {
             return interaction.reply({ content: "You or the bot cannot moderate that member because of role hierarchy or permissions.", ephemeral: true });
           }
         }
         if (commandName === "ban") {
           const banTarget = await guild.members.fetch(targetUser.id).catch(() => null);
-          if (banTarget && (!banTarget.manageable || !canModeratorActOn(interaction, banTarget))) {
+          if (banTarget && (!banTarget.manageable || !(await canModeratorActOn(interaction, banTarget)))) {
             return interaction.reply({ content: "You or the bot cannot ban that member because of role hierarchy or permissions.", ephemeral: true });
           }
           await guild.members.ban(targetUser.id, { reason });
