@@ -28,9 +28,13 @@ const colors = { blue: 0x2589ff, green: 0x35c978, red: 0xe74c3c, gray: 0x5865f2 
 const embed = (title, description, color = colors.blue) =>
   new EmbedBuilder().setColor(color).setTitle(title).setDescription(description).setTimestamp();
 
-function isStaff(member, data) {
-  return member.permissions.has(PermissionsBitField.Flags.ManageGuild) ||
-    (data.config.staffRoleId && member.roles.cache.has(data.config.staffRoleId));
+function isStaff(interaction, data) {
+  const manager = interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild);
+  const roles = interaction.member?.roles;
+  const hasStaffRole = data.config.staffRoleId &&
+    (roles?.cache?.has(data.config.staffRoleId) ||
+     (Array.isArray(roles) && roles.includes(data.config.staffRoleId)));
+  return Boolean(manager || hasStaffRole);
 }
 async function log(guild, data, message) {
   const channel = data.config.logChannelId && guild.channels.cache.get(data.config.logChannelId);
@@ -158,7 +162,7 @@ client.on(Events.InteractionCreate, async interaction => {
       if (commandName === "ticket-add" || commandName === "ticket-remove") {
         const ticket = data.tickets[interaction.channelId];
         if (!ticket) return interaction.reply({ content: "This command must be used inside a Blueprint ticket.", ephemeral: true });
-        if (!isStaff(member, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "You cannot manage this ticket.", ephemeral: true });
+        if (!isStaff(interaction, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "You cannot manage this ticket.", ephemeral: true });
         const user = interaction.options.getUser("member");
         const action = commandName === "ticket-add" ? "add" : "remove";
         await interaction.channel.permissionOverwrites.edit(user.id, action === "add" ? { ViewChannel: true, SendMessages: true, ReadMessageHistory: true } : { ViewChannel: false }).catch(() => null);
@@ -167,7 +171,7 @@ client.on(Events.InteractionCreate, async interaction => {
       if (commandName === "ticket-close") {
         const ticket = data.tickets[interaction.channelId];
         if (!ticket) return interaction.reply({ content: "This is not a tracked ticket.", ephemeral: true });
-        if (!isStaff(member, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "Only the ticket owner or staff can close this ticket.", ephemeral: true });
+        if (!isStaff(interaction, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "Only the ticket owner or staff can close this ticket.", ephemeral: true });
         ticket.closingAt = Date.now() + 10000;
         ticket.closedBy = interaction.user.id;
         await store.save();
@@ -278,7 +282,7 @@ client.on(Events.InteractionCreate, async interaction => {
         const ticket = data.tickets[interaction.channelId];
         if (!ticket) return interaction.reply({ content: "This ticket is no longer tracked.", ephemeral: true });
         if (interaction.customId === "ticket:reopen") {
-          if (!isStaff(interaction.member, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "Only the ticket owner or staff can reopen this ticket.", ephemeral: true });
+          if (!isStaff(interaction, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "Only the ticket owner or staff can reopen this ticket.", ephemeral: true });
           if (timers.has(ticket.channelId)) clearTimeout(timers.get(ticket.channelId));
           timers.delete(ticket.channelId);
           delete ticket.closingAt;
@@ -287,7 +291,7 @@ client.on(Events.InteractionCreate, async interaction => {
           return interaction.reply("Ticket closure cancelled. This ticket is open again.");
         }
         if (interaction.customId === "ticket:claim" || interaction.customId === "ticket:unclaim") {
-          if (!isStaff(interaction.member, data)) return interaction.reply({ content: "Only staff can claim or unclaim tickets.", ephemeral: true });
+          if (!isStaff(interaction, data)) return interaction.reply({ content: "Only staff can claim or unclaim tickets.", ephemeral: true });
           if (interaction.customId === "ticket:claim") {
             if (ticket.claimedBy && ticket.claimedBy !== interaction.user.id) return interaction.reply({ content: `Already claimed by <@${ticket.claimedBy}>.`, ephemeral: true });
             ticket.claimedBy = interaction.user.id;
@@ -300,7 +304,7 @@ client.on(Events.InteractionCreate, async interaction => {
           return interaction.reply("Ticket unclaimed.");
         }
         if (interaction.customId === "ticket:close") {
-          if (!isStaff(interaction.member, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "Only the ticket owner or staff can close this ticket.", ephemeral: true });
+          if (!isStaff(interaction, data) && ticket.ownerId !== interaction.user.id) return interaction.reply({ content: "Only the ticket owner or staff can close this ticket.", ephemeral: true });
           ticket.closingAt = Date.now() + 10000;
           ticket.closedBy = interaction.user.id;
           await store.save();
@@ -321,7 +325,7 @@ client.on(Events.InteractionCreate, async interaction => {
       if (interaction.customId.startsWith("application:")) {
         const app = Object.values(data.applications).find(a => a.messageId === interaction.message?.id);
         if (!app) return interaction.reply({ content: "Application record not found.", ephemeral: true });
-        if (!isStaff(interaction.member, data)) return interaction.reply({ content: "Only staff can review applications.", ephemeral: true });
+        if (!isStaff(interaction, data)) return interaction.reply({ content: "Only staff can review applications.", ephemeral: true });
         const action = interaction.customId.split(":")[1];
         app.status = action;
         app.reviewedBy = interaction.user.id;
