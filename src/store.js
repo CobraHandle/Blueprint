@@ -45,4 +45,6 @@ function save() {
   return writeQueue;
 }
 
-module.exports = { load, guild, save };
+function allGuilds() { return db.guilds; }
+
+module.exports = { load, guild, save, allGuilds };
