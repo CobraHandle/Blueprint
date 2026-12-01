@@ -393,7 +393,9 @@ client.on(Events.InteractionCreate, async interaction => {
         if (!isStaff(interaction, data)) return interaction.reply({ content: "Only staff can review applications.", ephemeral: true });
         const action = interaction.customId.split(":")[1];
         if (!["accepted", "denied", "interview"].includes(action)) return interaction.reply({ content: "Unknown application action.", ephemeral: true });
-        if (app.status !== "pending") return interaction.reply({ content: `This application has already been reviewed as ${app.status}.`, ephemeral: true });
+        if (app.status !== "pending" && !(app.status === "interview" && ["accepted", "denied"].includes(action))) {
+          return interaction.reply({ content: `This application has already been reviewed as ${app.status}.`, ephemeral: true });
+        }
         app.status = action;
         app.reviewedBy = interaction.user.id;
         app.reviewedAt = Date.now();
